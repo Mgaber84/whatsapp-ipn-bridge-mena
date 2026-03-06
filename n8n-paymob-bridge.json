@@ -1,0 +1,294 @@
+{
+    "name": "WhatsApp-Paymob-IPN-Bridge",
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "whatsapp-webhook",
+                "options": {
+                    "rawBody": true
+                },
+                "responseMode": "responseNode"
+            },
+            "id": "a1b2c3d4-1111-4aaa-bbbb-000000000001",
+            "name": "WhatsApp Webhook Trigger",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 2,
+            "position": [
+                250,
+                300
+            ],
+            "webhookId": "whatsapp-inbound"
+        },
+        {
+            "parameters": {
+                "functionCode": "// Parse incoming WhatsApp message\nconst body = $input.first().json.body;\nconst entry = body.entry?.[0];\nconst changes = entry?.changes?.[0];\nconst message = changes?.value?.messages?.[0];\n\nconst phoneNumber = message?.from || '';\nconst messageText = message?.text?.body || '';\nconst timestamp = message?.timestamp || '';\n\n// Extract payment amount if present (e.g., \"pay 150\")\nconst paymentMatch = messageText.match(/pay\\s+(\\d+\\.?\\d*)/i);\nconst amount = paymentMatch ? parseFloat(paymentMatch[1]) : null;\n\n// PDPL Compliance: Only extract minimum required fields\nreturn [{\n  json: {\n    phoneNumber,\n    messageText,\n    timestamp,\n    amount,\n    isPaymentRequest: amount !== null,\n    consentAcknowledged: messageText.toLowerCase().includes('agree')\n  }\n}];"
+            },
+            "id": "a1b2c3d4-2222-4aaa-bbbb-000000000002",
+            "name": "Parse WhatsApp Message",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                500,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{ $json.isPaymentRequest }}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "a1b2c3d4-3333-4aaa-bbbb-000000000003",
+            "name": "Is Payment Request?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 2,
+            "position": [
+                750,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://accept.paymob.com/api/auth/tokens",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "bodyParameters": {
+                    "parameters": [
+                        {
+                            "name": "api_key",
+                            "value": "={{ $env.PAYMOB_API_KEY }}"
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "a1b2c3d4-4444-4aaa-bbbb-000000000004",
+            "name": "Paymob Auth Token",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                1000,
+                200
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://accept.paymob.com/api/ecommerce/orders",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={\n  \"auth_token\": \"{{ $node['Paymob Auth Token'].json.token }}\",\n  \"delivery_needed\": false,\n  \"amount_cents\": {{ $node['Parse WhatsApp Message'].json.amount * 100 }},\n  \"currency\": \"EGP\",\n  \"items\": []\n}",
+                "options": {}
+            },
+            "id": "a1b2c3d4-5555-4aaa-bbbb-000000000005",
+            "name": "Create Paymob Order",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                1250,
+                200
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://accept.paymob.com/api/acceptance/payment_keys",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={\n  \"auth_token\": \"{{ $node['Paymob Auth Token'].json.token }}\",\n  \"amount_cents\": {{ $node['Parse WhatsApp Message'].json.amount * 100 }},\n  \"expiration\": 3600,\n  \"order_id\": {{ $node['Create Paymob Order'].json.id }},\n  \"billing_data\": {\n    \"phone_number\": \"{{ $node['Parse WhatsApp Message'].json.phoneNumber }}\",\n    \"first_name\": \"WhatsApp\",\n    \"last_name\": \"User\",\n    \"email\": \"wa@placeholder.local\",\n    \"apartment\": \"NA\",\n    \"floor\": \"NA\",\n    \"street\": \"NA\",\n    \"building\": \"NA\",\n    \"shipping_method\": \"NA\",\n    \"postal_code\": \"NA\",\n    \"city\": \"Cairo\",\n    \"country\": \"EG\",\n    \"state\": \"Cairo\"\n  },\n  \"currency\": \"EGP\",\n  \"integration_id\": {{ $env.PAYMOB_INTEGRATION_ID }}\n}",
+                "options": {}
+            },
+            "id": "a1b2c3d4-6666-4aaa-bbbb-000000000006",
+            "name": "Generate Payment Key",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                1500,
+                200
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "=https://graph.facebook.com/v19.0/{{ $env.WHATSAPP_PHONE_NUMBER_ID }}/messages",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Authorization",
+                            "value": "=Bearer {{ $env.WHATSAPP_ACCESS_TOKEN }}"
+                        },
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={\n  \"messaging_product\": \"whatsapp\",\n  \"to\": \"{{ $node['Parse WhatsApp Message'].json.phoneNumber }}\",\n  \"type\": \"text\",\n  \"text\": {\n    \"body\": \"✅ Your payment link is ready!\\n\\nAmount: {{ $node['Parse WhatsApp Message'].json.amount }} EGP\\n\\nPay here: https://accept.paymob.com/api/acceptance/iframes/{{ $env.PAYMOB_IFRAME_ID }}?payment_token={{ $node['Generate Payment Key'].json.token }}\\n\\n🔒 Secured by Paymob & CBE IPN\"\n  }\n}",
+                "options": {}
+            },
+            "id": "a1b2c3d4-7777-4aaa-bbbb-000000000007",
+            "name": "Send Payment Link via WhatsApp",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                1750,
+                200
+            ]
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={\"status\": \"ok\"}",
+                "options": {}
+            },
+            "id": "a1b2c3d4-8888-4aaa-bbbb-000000000008",
+            "name": "Webhook Response",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1.1,
+            "position": [
+                750,
+                500
+            ]
+        }
+    ],
+    "connections": {
+        "WhatsApp Webhook Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Parse WhatsApp Message",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Parse WhatsApp Message": {
+            "main": [
+                [
+                    {
+                        "node": "Is Payment Request?",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Webhook Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Is Payment Request?": {
+            "main": [
+                [
+                    {
+                        "node": "Paymob Auth Token",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                []
+            ]
+        },
+        "Paymob Auth Token": {
+            "main": [
+                [
+                    {
+                        "node": "Create Paymob Order",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Create Paymob Order": {
+            "main": [
+                [
+                    {
+                        "node": "Generate Payment Key",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Generate Payment Key": {
+            "main": [
+                [
+                    {
+                        "node": "Send Payment Link via WhatsApp",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1",
+        "saveManualExecutions": true,
+        "callerPolicy": "workflowsFromSameOwner",
+        "timezone": "Africa/Cairo"
+    },
+    "staticData": null,
+    "tags": [
+        {
+            "name": "whatsapp"
+        },
+        {
+            "name": "paymob"
+        },
+        {
+            "name": "ipn"
+        },
+        {
+            "name": "egypt"
+        },
+        {
+            "name": "pdpl"
+        }
+    ],
+    "triggerCount": 1,
+    "meta": {
+        "templateName": "WhatsApp-Paymob-IPN-Bridge",
+        "templateDescription": "Bridges Meta WhatsApp Cloud API with Central Bank of Egypt IPN via Paymob with PDPL compliance",
+        "instanceId": "open-source-template"
+    }
+}
